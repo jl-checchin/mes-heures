@@ -175,7 +175,7 @@ function conges(y){
   const bonus=fen>=7?2:fen>=5?1:0,droit=droitConges(y),report=Number(S.profil.report)||0;
   return{pris,fen,bonus,droit,report,restant:droit+report+bonus-pris}}
 const nj=v=>v.toLocaleString('fr-FR');
-function joursHTML(sel){return'<div class="jours">'+[[1,'lun.'],[2,'mar.'],[3,'mer.'],[4,'jeu.'],[5,'ven.'],[6,'sam.']].map(([v,l])=>`<label><input type="checkbox" class="jr" value="${v}" ${sel.includes(v)?'checked':''}>${l}</label>`).join('')+'</div>'}
+function joursHTML(sel){return'<div class="jours">'+[[1,'lun.'],[2,'mar.'],[3,'mer.'],[4,'jeu.'],[5,'ven.'],[6,'sam.'],[0,'dim.']].map(([v,l])=>`<label><input type="checkbox" class="jr" value="${v}" ${sel.includes(v)?'checked':''}>${l}</label>`).join('')+'</div>'}
 const lireJours=()=>[...document.querySelectorAll('.jr:checked')].map(e=>Number(e.value));
 
 /* ---------- Kilomètres ---------- */

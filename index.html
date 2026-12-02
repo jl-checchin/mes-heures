@@ -86,6 +86,10 @@ th{color:var(--mut);font-weight:600}
 .jours{display:flex;gap:6px;flex-wrap:wrap}
 .jours label{display:flex;align-items:center;gap:4px;margin:0;background:#f1f5f9;padding:8px 10px;border-radius:8px;color:var(--txt)}
 .jours input{width:auto}
+.dep{border:1px dashed #94a3b8;border-radius:12px;padding:8px 10px;margin:0 0 10px 14px;background:#f8fafc;font-size:14px}
+.dep.valide{border:1px solid #86efac;background:#f0fdf4}.dep.invalide{opacity:.65}.dep.invalide .depval{text-decoration:line-through}
+.dep .depval{margin-top:2px;font-weight:600}.dep .sugg{color:var(--mut);margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dep .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.dep .btn.sm{padding:6px 9px;font-size:13px}
 .logo-big svg{width:110px;height:110px;border-radius:26px;box-shadow:0 6px 20px rgba(15,118,110,.35)}
 </style>
 </head>
@@ -144,18 +148,20 @@ const ferie=d=>feries(Number(d.slice(0,4)))[d]||null;
 const joursP=()=>(S.profil&&S.profil.jours&&S.profil.jours.length)?S.profil.jours:[1,2,3,4,5];
 const jourTravaille=d=>joursP().includes(parse(d).getDay());
 function forfaitJour(){return (Number(S.profil.heures)||0)*60/(joursP().length*52/12)}
-const ABS={cp:'Congés payés',maladie:'Maladie',autre:'Absence autorisée'};
+const ABS={cp:'Congés payés',maladie:'Maladie',at:'Accident de travail',autre:'Congé exceptionnel',formation:'Formation',recup:'Récupération (panier)'};
 function absenceDe(d){return (S.abs||[]).find(a=>a.debut<=d&&d<=a.fin)||null}
 function joursDecomptes(a){ /* jours ouvrés : jours travaillés de l'agent, hors fériés */
   const r=[];let x=a.debut;
   while(x<=a.fin){if(jourTravaille(x)&&!ferie(x))r.push(x);x=addDays(x,1)}
   return r}
 function credits(ym,jusqua){
-  let cp=0,fer=0,mal=0,autre=0;const fj=forfaitJour();const[y,m]=ym.split('-').map(Number);const nb=new Date(y,m,0).getDate();
+  let cp=0,fer=0,mal=0,autre=0,at=0,form=0,recup=0;const fj=forfaitJour();const[y,m]=ym.split('-').map(Number);const nb=new Date(y,m,0).getDate();
   for(let d=1;d<=nb;d++){const ds=ym+'-'+pad(d);if(jusqua&&ds>jusqua)break;if(!jourTravaille(ds))continue;
     if(ferie(ds)){if(!S.inter.some(i=>i.date===ds&&i.statut==='fait'))fer+=fj;continue}
-    const a=absenceDe(ds);if(a){if(a.type==='cp')cp+=fj;else if(a.type==='maladie')mal+=fj;else autre+=fj}}
-  return{cp,fer,mal,autre}}
+    const a=absenceDe(ds);if(a){if(a.type==='cp')cp+=fj;else if(a.type==='maladie')mal+=fj;else if(a.type==='at')at+=fj;else if(a.type==='formation')form+=fj;else if(a.type==='recup')recup+=fj;else autre+=fj}}
+  return{cp,fer,mal,autre,at,form,recup}}
+function joursAbs(ym,type){const r=[];const[y,m]=ym.split('-').map(Number),nb=new Date(y,m,0).getDate();
+  for(let d=1;d<=nb;d++){const ds=ym+'-'+pad(d);if(!jourTravaille(ds)||ferie(ds))continue;const a=absenceDe(ds);if(a&&a.type===type)r.push(ds)}return r}
 function carences(ym){return (S.abs||[]).filter(a=>a.type==='maladie'&&a.debut.startsWith(ym)).map(a=>a.debut)}
 function droitConges(y){
   let droit=5*joursP().length;const e=S.profil.entree;
@@ -186,7 +192,7 @@ function kmJour(day){
   const voiture=(m.dep!=null&&m.ret!=null)?m.ret-m.dep:null;
   return{total,legs,retour,voiture};
 }
-function kmMois(ym){let t=0;const days=new Set(S.inter.filter(i=>i.date.startsWith(ym)).map(i=>i.date));days.forEach(d=>t+=kmJour(d).total);return t}
+function kmMois(ym){return depTotaux(ym).km}
 function dernierCompteur(day){let mx=null;const f=v=>{if(v!=null&&!isNaN(v)&&(mx==null||v>mx))mx=v};
   S.inter.forEach(i=>{if(i.date<=day){f(i.kmArrivee);f(i.kmDepart)}});
   Object.keys(S.maison).forEach(d=>{if(d<=day){f(S.maison[d].dep);f(S.maison[d].ret)}});return mx}
@@ -202,15 +208,58 @@ function trajetHabituel(from,to){
   if(!vals.length)return null;vals.sort((a,b)=>a-b);return vals[Math.floor(vals.length/2)];
 }
 
+/* ---------- Déplacements entre interventions ---------- */
+const DST={aVerifier:'À vérifier',valide:'Vérifié',invalide:'Invalidé'};
+function depsJour(day){
+  const f=interDay(day).filter(i=>i.statut==='fait'||i.statut==='encours').sort((a,b)=>toMin(a.reelDebut)-toMin(b.reelDebut));
+  const r=[];for(let k=1;k<f.length;k++){const a=f[k-1],b=f[k],key=a.id+'>'+b.id,d=(S.dep||{})[key]||{};
+    const odo=(a.kmDepart!=null&&b.kmArrivee!=null&&b.kmArrivee>=a.kmDepart)?b.kmArrivee-a.kmDepart:null;
+    const temps=d.temps==null?null:Number(d.temps),km=d.km==null?null:Number(d.km),rempli=temps!=null||km!=null,statut=d.statut||'aVerifier';
+    r.push({key,date:day,a,b,de:a.benefId,vers:b.benefId,temps,km,odo,rempli,statut,commentaire:d.commentaire||'',compte:rempli&&statut!=='invalide'})}
+  return r}
+function depsMois(ym){return [...new Set(S.inter.filter(i=>i.date.startsWith(ym)).map(i=>i.date))].sort().flatMap(depsJour)}
+function trouverDep(date,key){return depsJour(date).find(d=>d.key===key)}
+function suggestion(dp){
+  let best=null;Object.entries(S.dep||{}).forEach(([k,d])=>{if(k!==dp.key&&d.de===dp.de&&d.vers===dp.vers&&d.statut!=='invalide'&&(d.temps!=null||d.km!=null)&&(!best||d.date>best.date))best=d});
+  const t=best&&best.temps!=null?best.temps:null,km=best&&best.km!=null?best.km:dp.odo;
+  return(t!=null||km!=null)?{temps:t,km}:null}
+function setDep(dp,vals){S.dep=S.dep||{};const d=S.dep[dp.key]||{};Object.assign(d,{de:dp.de,vers:dp.vers,date:dp.date},vals);S.dep[dp.key]=d}
+function depTotaux(ym){let temps=0,km=0,n=0,av=0,va=0,inv=0,vide=0;
+  depsMois(ym).forEach(d=>{n++;if(d.statut==='invalide')inv++;else if(!d.rempli)vide++;else if(d.statut==='valide')va++;else av++;if(d.compte){temps+=d.temps||0;km+=d.km||0}});
+  return{temps,km,n,av,va,inv,vide}}
+function migrerTrajets(){let ch=false;S.inter.forEach(i=>{if(i.trajetMin){const dp=depsJour(i.date).find(d=>d.b.id===i.id);if(dp&&dp.temps==null)setDep(dp,{temps:Number(i.trajetMin)});delete i.trajetMin;ch=true}});if(ch)save()}
+const listeVal=(t,k)=>[t!=null?t+' min':null,k!=null?fmtKm(k):null].filter(Boolean).join(' · ');
+function depRow(d,avecDate){
+  const sg=!d.rempli&&d.statut!=='invalide'?suggestion(d):null;
+  const etiquette=d.statut==='invalide'?'<span class="badge b-ko">Invalidé</span>':d.statut==='valide'?'<span class="badge b-ok">Vérifié</span>':d.rempli?'<span class="badge b-run">À vérifier</span>':'<span class="badge">À compléter</span>';
+  return`<div class="dep ${d.statut}"><div class="between"><span>🚗 ${avecDate?'<b>'+dateCourt(d.date)+'</b> · ':''}${esc(benefNom(d.de))} → ${esc(benefNom(d.vers))}</span>${etiquette}</div>
+   <div class="depval">${d.rempli?listeVal(d.temps,d.km):'<span class="mut" style="font-weight:400">rien de saisi (non compté)</span>'}${d.commentaire?' <span class="mut" style="font-weight:400">· 💬 '+esc(d.commentaire)+'</span>':''}</div>
+   ${sg?`<div class="sugg">Suggestion : ${listeVal(sg.temps,sg.km)} <button class="btn ghost sm" data-act="dsug" data-d="${d.date}" data-k="${d.key}">Accepter</button></div>`:''}
+   <div class="acts"><button class="btn ghost sm" data-act="dedit" data-d="${d.date}" data-k="${d.key}">✏️ Saisir</button><button class="btn sm ${d.statut==='valide'?'':'ghost'}" data-act="dval" data-d="${d.date}" data-k="${d.key}">✔ ${d.statut==='valide'?'Vérifié':'Valider'}</button><button class="btn red sm" data-act="dinv" data-d="${d.date}" data-k="${d.key}">${d.statut==='invalide'?'↩ Rétablir':'✖ Invalider'}</button></div></div>`}
+function actDep(dp){
+  const sg=suggestion(dp);
+  modal('Déplacement',`<div class="mut">${dateLong(dp.date)} · ${esc(benefNom(dp.de))} → ${esc(benefNom(dp.vers))}</div>
+    <div class="row"><div><label>Temps (min)</label><input inputmode="numeric" id="d_t" value="${dp.temps==null?'':dp.temps}" placeholder="${sg&&sg.temps!=null?sg.temps:''}"></div>
+    <div><label>Distance (km)</label><input inputmode="decimal" id="d_k" value="${dp.km==null?'':String(dp.km).replace('.',',')}" placeholder="${sg&&sg.km!=null?String(sg.km).replace('.',','):''}"></div></div>
+    ${dp.odo!=null?`<div class="info">Compteur de la voiture : ${fmtKm(dp.odo)} entre les deux interventions.</div>`:''}
+    ${sg?`<div class="mut" style="margin-top:6px">Suggestion (même trajet) : ${listeVal(sg.temps,sg.km)}</div>`:''}
+    <label>Commentaire (facultatif)</label><textarea id="d_c">${esc(dp.commentaire)}</textarea>
+    <p class="mut">Tout est facultatif : temps, distance, les deux ou rien. Laisse vide pour ne rien compter.</p>`,
+  ()=>{const t=num('d_t'),k=num('d_k');if((t!=null&&(isNaN(t)||t<0))||(k!=null&&(isNaN(k)||k<0)))return'Vérifie les valeurs.';
+    setDep(dp,{temps:t,km:k,commentaire:val('d_c').trim()})},null,'Enregistrer');
+}
+
 /* ---------- Statistiques ---------- */
 function stats(ym){
   const t=todayStr(),nm=toMin(nowHM()),cur=t.slice(0,7);
-  let real=0,prevTot=0,prevDate=0;
-  interMonth(ym).forEach(i=>{real+=dureeReel(i);if(i.statut!=='fait'&&absenceDe(i.date))return;const p=dureePrev(i);prevTot+=p;
+  let real=0,prevTot=0,prevDate=0,dim=0,ferT=0,trajet=0;const datesDF=new Set();
+  interMonth(ym).forEach(i=>{real+=dureeReel(i);if(i.statut==='fait'){const r=dureeReel(i);
+      if(ferie(i.date)){ferT+=r;datesDF.add(i.date)}else if(parse(i.date).getDay()===0){dim+=r;datesDF.add(i.date)}}if(i.statut!=='fait'&&absenceDe(i.date))return;const p=dureePrev(i);prevTot+=p;
     if(ferie(i.date)&&i.statut!=='fait')return;if(i.date<t||(i.date===t&&toMin(i.prevFin)<=nm))prevDate+=p});
-  const cr=credits(ym),c=(Number(S.profil.heures)||0)*60,objectif=c,abs=cr.cp+cr.fer+cr.mal+cr.autre,total=real+abs;
+  trajet=depTotaux(ym).temps;
+  const cr=credits(ym),c=(Number(S.profil.heures)||0)*60,objectif=c,abs=cr.cp+cr.fer+cr.mal+cr.autre+cr.at+cr.form+cr.recup,total=real+trajet+abs;
   const ok=ym<cur?total>=objectif:(ym>cur?true:real>=prevDate);
-  return{real,cp:cr.cp,fer:cr.fer,mal:cr.mal,autre:cr.autre,abs,total,objectif,c,prevTot,prevDate,ok,retard:ym<cur?objectif-total:prevDate-real,plus:Math.max(0,total-objectif)};
+  return{real,dim,ferT,trajet,datesDF:[...datesDF].sort(),cp:cr.cp,fer:cr.fer,mal:cr.mal,autre:cr.autre,at:cr.at,form:cr.form,recup:cr.recup,abs,total,objectif,c,prevTot,prevDate,ok,retard:ym<cur?objectif-total:prevDate-real,plus:Math.max(0,total-objectif)};
 }
 
 /* ---------- Modale ---------- */
@@ -244,14 +293,13 @@ function actArrivee(i){
     if(!h)return"Indique l'heure d'arrivée.";
     if(km==null||isNaN(km))return'Indique le compteur.';
     if(dc!=null&&km<dc&&!(prev&&km>=prev.km))return'Le compteur ne peut pas être inférieur au dernier relevé ('+dc+').';
-    if(besoin().length&&!c)return'Un commentaire est obligatoire : '+besoin().join(', ')+'.';
     i.reelDebut=h;i.kmArrivee=km;i.commentaire=c;i.statut='encours';
   },
   ()=>{
     const km=num('f_km');let txt='';
     if(prev&&km!=null){txt='Trajet depuis '+esc(prev.nom)+' : <b>'+fmtKm(km-prev.km)+'</b>';const hab=trajetHabituel(prev.from,i.benefId);if(hab!=null)txt+=' (habituel : '+fmtKm(hab)+')'}
     else txt='Premier trajet de la journée.';
-    $('#f_info').innerHTML=txt;const b=besoin();$('#f_hint').textContent=b.length?'⚠ Commentaire obligatoire : '+b.join(', '):'';
+    $('#f_info').innerHTML=txt;const b=besoin();$('#f_hint').textContent=b.length?'ℹ '+b.join(', ')+' (commentaire facultatif)':'';
   });
   function besoin(){const r=[];const h=val('f_h'),km=num('f_km');
     if(h&&Math.abs(toMin(h)-toMin(i.prevDebut))>10)r.push("heure d'arrivée différente du planning");
@@ -272,12 +320,11 @@ function actDepart(i){
     if(!h)return'Indique l\'heure de départ.';
     if(toMin(h)<=toMin(i.reelDebut))return"L'heure de départ doit être après l'arrivée.";
     if(km==null||isNaN(km)||km<i.kmArrivee)return'Le compteur de départ doit être ≥ '+i.kmArrivee+'.';
-    if(besoin().length&&!c)return'Un commentaire est obligatoire : '+besoin().join(', ')+'.';
     i.reelFin=h;i.kmDepart=km;i.commentaire=c;i.statut='fait';
   },
   ()=>{const h=val('f_h'),km=num('f_km');
     $('#f_info').innerHTML='Durée : <b>'+(h?fmtH(toMin(h)-toMin(i.reelDebut)):'–')+'</b> (prévu '+fmtH(dureePrev(i))+')'+(km!=null&&km>i.kmArrivee?' · km pendant l\'intervention : <b>'+fmtKm(km-i.kmArrivee)+'</b>':'');
-    const b=besoin();$('#f_hint').textContent=b.length?'⚠ Commentaire obligatoire : '+b.join(', '):''});
+    const b=besoin();$('#f_hint').textContent=b.length?'ℹ '+b.join(', ')+' (commentaire facultatif)':''});
   function besoin(){const r=[];const h=val('f_h'),km=num('f_km');
     if(h&&Math.abs(toMin(h)-toMin(i.prevFin))>10)r.push('heure de départ différente du planning');
     if(km!=null&&km>i.kmArrivee)r.push("km roulés pendant l'intervention");return r}
@@ -291,11 +338,10 @@ function actModifier(i){
   modal('Modifier – '+esc(benefNom(i.benefId)),`
     <div class="row"><div><label>Arrivée</label><input type="time" id="f_h1" value="${i.reelDebut||''}"></div><div><label>Départ</label><input type="time" id="f_h2" value="${i.reelFin||''}"></div></div>
     <div class="row"><div><label>Compteur arrivée</label><input inputmode="numeric" id="f_k1" value="${i.kmArrivee==null?'':i.kmArrivee}"></div><div><label>Compteur départ</label><input inputmode="numeric" id="f_k2" value="${i.kmDepart==null?'':i.kmDepart}"></div></div>
-    <label>Commentaire (obligatoire pour une correction)</label><textarea id="f_c">${esc(i.commentaire)}</textarea>`,
+    <label>Commentaire (facultatif)</label><textarea id="f_c">${esc(i.commentaire)}</textarea>`,
   ()=>{const h1=val('f_h1'),h2=val('f_h2'),k1=num('f_k1'),k2=num('f_k2'),c=val('f_c').trim();
     if(!h1||!h2||toMin(h2)<=toMin(h1))return'Vérifie les heures.';
     if(k1==null||k2==null||k2<k1)return'Vérifie les compteurs.';
-    if(!c)return'Explique la correction dans le commentaire.';
     Object.assign(i,{reelDebut:h1,reelFin:h2,kmArrivee:k1,kmDepart:k2,commentaire:c,statut:'fait'});});
 }
 function actHors(day){
@@ -316,7 +362,7 @@ function actHors(day){
 function actAbsence(){
   const d0=UI.day;
   modal('Poser une absence',`
-    <label>Type</label><select id="a_t"><option value="cp">Congés payés</option><option value="maladie">Maladie</option><option value="autre">Absence autorisée (ASA)</option></select>
+    <label>Type</label><select id="a_t">${Object.entries(ABS).map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select>
     <div class="row"><div><label>Du</label><input type="date" id="a_d" value="${d0}"></div><div><label>Au (inclus)</label><input type="date" id="a_f" value="${d0}"></div></div>
     <div class="info" id="a_info"></div>
     <label>Commentaire</label><textarea id="a_c" placeholder="facultatif"></textarea>`,
@@ -368,12 +414,17 @@ function actModifPlan(i){
 }
 
 /* ---------- Panier d'heures complémentaires ---------- */
-const PANIER_PLEIN=600; /* le panier est plein à 10 h */
-function cumulPlus(ym){let t=0,m=ym.slice(0,4)+'-01';while(m<=ym){t+=stats(m).plus;m=addMonth(m,1)}return t}
-function panier(plus,cumul){
-  const f=Math.min(1,plus/PANIER_PLEIN),h=48*f;
-  return`<div class="plus"><div><span>🧺 Panier d'heures<br><span class="mut">complémentaires</span></span><b>${fmtH(plus)}</b>
-    <span class="mut">Cumul de l'année : ${fmtH(cumul)}</span></div>
+const PANIER_PLEIN=6000; /* le panier est plein à 100 h */
+const hDec=m=>(Math.round(m/60*100)/100).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2});
+function debutSuivi(){if(S.profil.debut)return S.profil.debut;const d=S.inter.map(i=>i.date).sort();return d.length?d[0].slice(0,7):todayStr().slice(0,7)}
+function deltaPanier(m){const st=stats(m),cur=todayStr().slice(0,7);return (m<cur?st.total-st.c:Math.max(0,st.total-st.c))-st.recup}
+function soldePanier(ym){let s=(Number(S.profil.reportPanier)||0)*60,m=debutSuivi();while(m<=ym){s+=deltaPanier(m);m=addMonth(m,1)}return s}
+function panier(ym){
+  const s=soldePanier(ym),st=stats(ym),cur=todayStr().slice(0,7),d=deltaPanier(ym);
+  const f=Math.max(0,Math.min(1,s/PANIER_PLEIN)),h=48*f;
+  const ligne=ym<cur?`${monthLabel(ym)} : ${d>=0?'+':''}${hDec(d)} h`:(st.total>st.c?`Ce mois-ci : +${hDec(st.total-st.c)} h`:'Ce mois-ci : contrat pas encore dépassé')+(st.recup?` · récupéré −${hDec(st.recup)} h`:'');
+  return`<div class="plus"><div><span>🧺 Panier d'heures</span><b style="color:${s<0?'var(--ko)':'#3730a3'}">${hDec(s)} h</b>
+    <span class="mut">${ligne}</span><br><span class="mut">Report de départ : ${hDec((Number(S.profil.reportPanier)||0)*60)} h</span></div>
    <svg viewBox="0 0 100 90" aria-hidden="true"><defs><clipPath id="pc"><polygon points="13,40 87,40 79,86 21,86"/></clipPath></defs>
     <path d="M26 40 Q50 2 74 40" fill="none" stroke="#a16207" stroke-width="6" stroke-linecap="round"/>
     <polygon points="13,40 87,40 79,86 21,86" fill="#fef3c7" stroke="#a16207" stroke-width="3"/>
@@ -396,6 +447,133 @@ function confirmerConflits(conf,abs){
   ()=>{conf.forEach(remettrePrevu);if(abs)S.abs.push(abs)},null,abs?'Annuler ces heures et poser l\'absence':'Annuler ces heures');
 }
 
+/* ---------- Détail du total ---------- */
+function detailTotal(st){
+  const p=['Travaillé '+fmtH(st.real)];
+  [['trajet','trajet'],['cp','congés'],['fer','fériés'],['mal','maladie'],['at','accident de travail'],['autre','congé excep.'],['form','formation'],['recup','récupération']].forEach(([k,l])=>{if(st[k])p.push(l+' '+fmtH(st[k]))});
+  return p.join(' + ')}
+
+/* ---------- Tableau ODS de l'année ---------- */
+function crc32(u){let crc=0xFFFFFFFF;for(let n=0;n<u.length;n++){let c=(crc^u[n])&0xFF;for(let k=0;k<8;k++)c=c&1?(c>>>1)^0xEDB88320:c>>>1;crc=(crc>>>8)^c}return(crc^0xFFFFFFFF)>>>0}
+function zipStore(files){
+  const enc=new TextEncoder(),parts=[],central=[];let off=0;
+  files.forEach(f=>{const nm=enc.encode(f.name),d=typeof f.data==='string'?enc.encode(f.data):f.data,crc=crc32(d);
+    const h=new DataView(new ArrayBuffer(30));h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(12,0x21,true);h.setUint32(14,crc,true);h.setUint32(18,d.length,true);h.setUint32(22,d.length,true);h.setUint16(26,nm.length,true);
+    parts.push(new Uint8Array(h.buffer),nm,d);
+    const c=new DataView(new ArrayBuffer(46));c.setUint32(0,0x02014b50,true);c.setUint16(4,20,true);c.setUint16(6,20,true);c.setUint16(14,0x21,true);c.setUint32(16,crc,true);c.setUint32(20,d.length,true);c.setUint32(24,d.length,true);c.setUint16(28,nm.length,true);c.setUint32(42,off,true);
+    central.push(new Uint8Array(c.buffer),nm);off+=30+nm.length+d.length});
+  const csz=central.reduce((t,a)=>t+a.length,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,csz,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...central,new Uint8Array(e.buffer)],{type:'application/vnd.oasis.opendocument.spreadsheet'})}
+function plages(dates){ /* ['2026-11-02','2026-11-03','2026-11-09'] -> "2-3, 9" */
+  const j=dates.map(d=>Number(d.slice(8))).sort((a,b)=>a-b),r=[];let i=0;
+  while(i<j.length){let k=i;while(k+1<j.length&&j[k+1]===j[k]+1)k++;r.push(k>i?j[i]+'-'+j[k]:String(j[i]));i=k+1}
+  return r.join(', ')}
+function exporterOds(Y){
+  const xe=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const hd=m=>Math.round(m/60*100)/100;
+  const T=(t,st,span)=>`<table:table-cell table:style-name="${st||'ce_s'}" office:value-type="string"${span?` table:number-columns-spanned="${span}"`:''}><text:p>${xe(t)}</text:p></table:table-cell>`+(span?'<table:covered-table-cell/>'.repeat(span-1):'');
+  const N=(v,st)=>`<table:table-cell table:style-name="${st||'ce_n'}" office:value-type="float" office:value="${v}"><text:p>${String(v.toFixed(2)).replace('.',',')}</text:p></table:table-cell>`;
+  const V=st=>`<table:table-cell table:style-name="${st||'ce_s'}"/>`;
+  const row=c=>`<table:table-row>${c.join('')}</table:table-row>`;
+  const cur=todayStr().slice(0,7),deb=debutSuivi(),c=(Number(S.profil.heures)||0);
+  const droit=droitConges(Y),report=Number(S.profil.report)||0,cg=conges(Y);
+  const rows=[];
+  rows.push(row([T(S.profil.nom.toUpperCase()+' '+Y,'ce_t',24)]));
+  rows.push(row([T('','ce_h',7),T('MALADIE','ce_h',3),T('ACCIDENT DE TRAVAIL','ce_h',3),T('CONGÉS ANNUELS','ce_h',4),T('CONGÉ EXCEP.','ce_h',2),T('FORMATIONS','ce_h',2),T('','ce_h'),T('PANIER','ce_h',2)]));
+  rows.push(row(['Mois','Annualisation','Heures réelles effectuées','Heures Dimanches','Heures Fériés','Date','Trajet','Date','Nbre jours','Nbre heures','Date','Nbre jours','Nbre heures','Date','Nbre jours','Solde congés','Nbre heures','Nbre jours','Heures','Nbre jours','Heures','Total','À récupérer','Solde définitif'].map(t=>T(t,'ce_h'))));
+  const soldeDepart=soldePanier((Y-1)+'-12');
+  rows.push(row([T('À reporter','ce_m'),V(),V(),V(),V(),V(),V(),V(),V(),V(),V(),V(),V(),T('Rep./droit'),N(report),N(droit),V(),V(),V(),V(),V(),V(),V(),N(hd(soldeDepart),'ce_nb')]));
+  let pris=0,fen=0;const tot=new Array(24).fill(0);
+  for(let mo=1;mo<=12;mo++){
+    const ym=Y+'-'+pad(mo),nom=MOIS[mo-1][0].toUpperCase()+MOIS[mo-1].slice(1);
+    const jc=joursAbs(ym,'cp');jc.forEach(d=>{pris++;const m=Number(d.slice(5,7));if(m<=3||m>=10)fen++});
+    if(ym>cur||ym<deb){rows.push(row([T(nom,'ce_m'),N(c),...Array(11).fill(V()),T(plages(jc)),jc.length?N(jc.length):V(),...Array(9).fill(V())]));continue}
+    const st=stats(ym),jm=joursAbs(ym,'maladie'),ja=joursAbs(ym,'at'),je=joursAbs(ym,'autre'),jf=joursAbs(ym,'formation');
+    const bonus=fen>=7?2:fen>=5?1:0,solde=report+droit+bonus-pris;
+    const v={2:hd(st.real-st.dim-st.ferT),3:hd(st.dim),4:hd(st.ferT+st.fer),6:hd(st.trajet),8:jm.length,9:hd(st.mal),11:ja.length,12:hd(st.at),14:jc.length,16:hd(st.cp),17:je.length,18:hd(st.autre),19:jf.length,20:hd(st.form),21:hd(st.total),22:hd(st.recup)};
+    Object.entries(v).forEach(([k,x])=>tot[k]+=x);tot[1]+=c;
+    rows.push(row([T(nom,'ce_m'),N(c),N(v[2]),N(v[3]),N(v[4]),T(plages(st.datesDF)),N(v[6]),T(plages(jm)),N(v[8]),N(v[9]),T(plages(ja)),N(v[11]),N(v[12]),T(plages(jc)),N(v[14]),N(solde),N(v[16]),N(v[17]),N(v[18]),N(v[19]),N(v[20]),N(v[21],'ce_nb'),N(v[22]),N(hd(soldePanier(ym)),'ce_nb')]));
+  }
+  const fin=soldePanier(Y+'-12'>cur?cur:Y+'-12');
+  rows.push(row([T('TOTAL','ce_h'),...[1,2,3,4].map(k=>N(Math.round(tot[k]*100)/100,'ce_nb')),V(),N(Math.round(tot[6]*100)/100,'ce_nb'),V(),N(tot[8],'ce_nb'),N(Math.round(tot[9]*100)/100,'ce_nb'),V(),N(tot[11],'ce_nb'),N(Math.round(tot[12]*100)/100,'ce_nb'),V(),N(tot[14],'ce_nb'),N(cg.restant,'ce_nb'),...[16,17,18,19,20,21,22].map(k=>N(Math.round(tot[k]*100)/100,'ce_nb')),N(hd(fin),'ce_nb')]));
+  /* ---- onglets supplémentaires ---- */
+  const jm=d=>d.slice(8)+'/'+d.slice(5,7),moisNom=ym=>{const n=MOIS[Number(ym.slice(5))-1];return n[0].toUpperCase()+n.slice(1)};
+  const moisY=[];for(let mo=1;mo<=12;mo++){const ym=Y+'-'+pad(mo);if(ym<=cur&&ym>=deb)moisY.push(ym)}
+  const statutI=i=>i.statut==='prevu'&&absenceDe(i.date)?ABS[absenceDe(i.date).type]:i.hors?'Hors planning':({prevu:'Prévu',encours:'En cours',fait:'Fait',annule:'Annulé'})[i.statut];
+  const col9='<table:table-column table:style-name="co3" table:number-columns-repeated="8"/><table:table-column table:style-name="co4"/>';
+  let extra='';
+  moisY.forEach(ym=>{
+    const st=stats(ym),r=[];
+    r.push(row([T(moisNom(ym)+' '+Y+' – '+S.profil.nom,'ce_t',9)]));
+    r.push(row([T('INTERVENTIONS','ce_h',9)]));
+    r.push(row(['Date','Bénéficiaire','Prévu début','Prévu fin','Réel début','Réel fin','Durée (h)','Statut','Commentaire'].map(t=>T(t,'ce_h'))));
+    interMonth(ym).forEach(i=>r.push(row([T(jm(i.date)),T(benefNom(i.benefId)),T(i.prevDebut||'—'),T(i.prevFin||'—'),T(i.reelDebut||''),T(i.reelFin||''),i.statut==='fait'?N(hd(dureeReel(i))):V(),T(statutI(i)),T(i.commentaire||'','ce_m')])));
+    r.push(row([T('Total travaillé','ce_m',6),N(hd(st.real),'ce_nb')]));
+    r.push(row([V('ce_t')]));
+    r.push(row([T('DÉPLACEMENTS ENTRE INTERVENTIONS','ce_h',9)]));
+    r.push(row(['Date','De','Vers','Temps (min)','Temps (h)','Km','Statut','Compté','Commentaire'].map(t=>T(t,'ce_h'))));
+    const ds=depsMois(ym);
+    ds.forEach(d=>r.push(row([T(jm(d.date)),T(benefNom(d.de)),T(benefNom(d.vers)),d.temps!=null?N(d.temps):V(),d.temps!=null?N(Math.round(d.temps/60*100)/100):V(),d.km!=null?N(d.km):V(),T(d.rempli||d.statut==='invalide'?DST[d.statut]:'Rien saisi'),T(d.compte?'oui':'non'),T(d.commentaire,'ce_m')])));
+    const dt=depTotaux(ym);
+    r.push(row([T('Total compté','ce_m',3),N(dt.temps,'ce_nb'),N(hd(dt.temps),'ce_nb'),N(Math.round(dt.km*100)/100,'ce_nb')]));
+    r.push(row([V('ce_t')]));
+    const absM=(S.abs||[]).filter(a=>a.debut<=ym+'-31'&&a.fin>=ym+'-01');
+    if(absM.length){
+      r.push(row([T('ABSENCES','ce_h',9)]));
+      r.push(row(['Type','Du','Au','Jours (ce mois)','Heures','Commentaire'].map(t=>T(t,'ce_h'))));
+      absM.forEach(a=>{const j=joursAbs(ym,a.type).filter(d=>d>=a.debut&&d<=a.fin).length;
+        r.push(row([T(ABS[a.type]),T(jm(a.debut)+'/'+a.debut.slice(0,4)),T(jm(a.fin)+'/'+a.fin.slice(0,4)),N(j),N(hd(j*forfaitJour())),T(a.commentaire||'','ce_m')]))});
+      r.push(row([V('ce_t')]));
+    }
+    r.push(row([T('TOTAUX DU MOIS','ce_h',3)]));
+    [['Contrat (annualisation)',c],['Travaillé',hd(st.real)],['dont dimanches',hd(st.dim)],['dont fériés travaillés',hd(st.ferT)],['Temps de déplacement',hd(st.trajet)],['Congés payés',hd(st.cp)],['Fériés non travaillés',hd(st.fer)],['Maladie',hd(st.mal)],['Accident de travail',hd(st.at)],['Congé exceptionnel',hd(st.autre)],['Formation',hd(st.form)],['Récupération',hd(st.recup)],['TOTAL',hd(st.total)],['Écart / contrat',hd(st.total-st.c)],['Km comptés',Math.round(dt.km*100)/100],['Solde du panier',hd(soldePanier(ym))]]
+      .forEach(([l,v])=>r.push(row([T(l,'ce_m',2),N(v,l==='TOTAL'||l==='Solde du panier'?'ce_nb':'ce_n')])));
+    extra+=`<table:table table:name="${xe(moisNom(ym))}" table:style-name="ta2">${col9}${r.join('\n')}</table:table>`;
+  });
+  const listing=(titre,nomT,entetes,ligne,totalCols)=>{const r=[row([T(titre+' '+Y+' – '+S.profil.nom,'ce_t',entetes.length)]),row(entetes.map(t=>T(t,'ce_h')))];const gt=new Array(totalCols.length).fill(0);
+    moisY.forEach(ym=>{const ds=depsMois(ym).filter(ligne.filtre);if(!ds.length)return;const st=new Array(totalCols.length).fill(0);
+      ds.forEach(d=>{r.push(row(ligne.cells(ym,d)));if(d.compte)ligne.vals(d).forEach((v,k)=>{st[k]+=v;gt[k]+=v})});
+      r.push(row([T('Total '+moisNom(ym)+' (compté)','ce_m',entetes.length-totalCols.length),...st.map(v=>N(Math.round(v*100)/100,'ce_nb'))]))});
+    r.push(row([T('TOTAL '+Y+' (compté)','ce_h',entetes.length-totalCols.length),...gt.map(v=>N(Math.round(v*100)/100,'ce_nb'))]));
+    extra+=`<table:table table:name="${nomT}" table:style-name="ta2"><table:table-column table:style-name="co3" table:number-columns-repeated="${entetes.length}"/>${r.join('\n')}</table:table>`};
+  listing('Kilomètres','Kilomètres',['Mois','Date','De','Vers','Statut','Compté','Km'],{filtre:d=>d.km!=null,cells:(ym,d)=>[T(moisNom(ym)),T(jm(d.date)),T(benefNom(d.de)),T(benefNom(d.vers)),T(DST[d.statut]),T(d.compte?'oui':'non'),N(d.km)],vals:d=>[d.km]},[0]);
+  listing('Temps de déplacement','Temps déplacements',['Mois','Date','De','Vers','Statut','Compté','Minutes','Heures'],{filtre:d=>d.temps!=null,cells:(ym,d)=>[T(moisNom(ym)),T(jm(d.date)),T(benefNom(d.de)),T(benefNom(d.vers)),T(DST[d.statut]),T(d.compte?'oui':'non'),N(d.temps),N(Math.round(d.temps/60*100)/100)],vals:d=>[d.temps,d.temps/60]},[0,0]);
+
+  const cols='<table:table-column table:style-name="co1"/><table:table-column table:style-name="co2" table:number-columns-repeated="4"/><table:table-column table:style-name="co3"/><table:table-column table:style-name="co2" table:number-columns-repeated="18"/>';
+  const content=`<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
+<office:automatic-styles>
+<number:number-style style:name="N2"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1"/></number:number-style>
+<style:style style:name="ta1" style:family="table" style:master-page-name="Default"><style:table-properties table:display="true"/></style:style>
+<style:style style:name="ta2" style:family="table" style:master-page-name="Detail"><style:table-properties table:display="true"/></style:style>
+<style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="2.4cm"/></style:style>
+<style:style style:name="co2" style:family="table-column"><style:table-column-properties style:column-width="1.8cm"/></style:style>
+<style:style style:name="co3" style:family="table-column"><style:table-column-properties style:column-width="2.6cm"/></style:style>
+<style:style style:name="co4" style:family="table-column"><style:table-column-properties style:column-width="7cm"/></style:style>
+<style:style style:name="ce_t" style:family="table-cell"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-weight="bold" fo:font-size="14pt"/></style:style>
+<style:style style:name="ce_h" style:family="table-cell"><style:table-cell-properties fo:border="0.5pt solid #000000" fo:background-color="#e6f4f1" fo:wrap-option="wrap" style:vertical-align="middle"/><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-weight="bold" fo:font-size="9pt"/></style:style>
+<style:style style:name="ce_n" style:family="table-cell" style:data-style-name="N2"><style:table-cell-properties fo:border="0.5pt solid #000000"/></style:style>
+<style:style style:name="ce_nb" style:family="table-cell" style:data-style-name="N2"><style:table-cell-properties fo:border="0.5pt solid #000000" fo:background-color="#eef2ff"/><style:text-properties fo:font-weight="bold"/></style:style>
+<style:style style:name="ce_s" style:family="table-cell"><style:table-cell-properties fo:border="0.5pt solid #000000"/><style:paragraph-properties fo:text-align="center"/></style:style>
+<style:style style:name="ce_m" style:family="table-cell"><style:table-cell-properties fo:border="0.5pt solid #000000"/><style:text-properties fo:font-weight="bold"/></style:style>
+</office:automatic-styles>
+<office:body><office:spreadsheet><table:table table:name="Année ${Y}" table:style-name="ta1">${cols}${rows.join('\n')}</table:table>${extra}</office:spreadsheet></office:body></office:document-content>`;
+  const manifest=`<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+<manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>`;
+  const blob=zipStore([{name:'mimetype',data:'application/vnd.oasis.opendocument.spreadsheet'},{name:'content.xml',data:content},{name:'styles.xml',data:`<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
+<office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="29.7cm" fo:page-height="21cm" style:print-orientation="landscape" fo:margin-top="1cm" fo:margin-bottom="1cm" fo:margin-left="1cm" fo:margin-right="1cm" style:scale-to-X="1" style:scale-to-Y="1"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" style:print-orientation="portrait" fo:margin-top="1cm" fo:margin-bottom="1cm" fo:margin-left="1cm" fo:margin-right="1cm" style:scale-to-X="1" style:scale-to-Y="0"/></style:page-layout></office:automatic-styles>
+<office:master-styles><style:master-page style:name="Default" style:page-layout-name="pm1"/><style:master-page style:name="Detail" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>`},{name:'META-INF/manifest.xml',data:manifest}]);
+  if(String(Y)===addMonth(cur,-1).slice(0,4))S.exportOds=addMonth(cur,-1);save();
+  const nomF=S.profil.nom.replace(/[^\wÀ-ÿ-]+/g,'_')+'_heures_'+Y+'.ods';
+  telecharger(blob,nomF);render();
+}
+
 /* ---------- Écrans ---------- */
 function header(sub){return`<header class="top">${ICON}<div><h1>Mes Heures</h1><small>${sub||''}</small></div></header>`}
 
@@ -408,6 +586,7 @@ function vInscription(){
   <label>Jours travaillés dans la semaine</label>${joursHTML([1,2,3,4,5])}
   <label>Date d'entrée (si arrivée cette année, facultatif)</label><input type="date" id="i_e">
   <label>Report de congés de l'an dernier (jours, facultatif)</label><input id="i_s" inputmode="decimal" placeholder="0">
+  <label>Report du panier d'heures (heures, ex. 49,70)</label><input id="i_p" inputmode="decimal" placeholder="0">
   <div style="height:12px"></div><button class="btn" data-act="inscrire">Créer mon profil</button></div>
   <div class="card"><p class="mut" style="margin-top:0">Tu veux juste voir à quoi ça ressemble ?</p><button class="btn ghost" data-act="demo">Charger des données de démonstration</button></div>`;
 }
@@ -418,16 +597,18 @@ function vAccueil(){
   let etat;
   if(st.ok)etat=`<span class="badge b-ok">✔ À jour</span>`;else etat=`<span class="badge b-ko">En retard de ${fmtH(st.retard)}</span>`;
   const reste=st.objectif-st.total,Y=Number(ym.slice(0,4)),cg=conges(Y),fe=ferie(day),ab=absenceDe(day);
+  const pm=addMonth(ym,-1),rappel=Number(todayStr().slice(8))<=10&&S.exportOds!==pm&&interMonth(pm).some(i=>i.statut==='fait');
   let html=header('Bonjour '+esc(S.profil.nom.split(' ')[0]))+
+  (rappel?`<div class="banner fer">📊 ${MOIS[parse(pm+'-01').getMonth()]} est terminé : télécharge ton tableau de l'année.<div style="height:8px"></div><button class="btn sm" data-act="ods" data-y="${pm.slice(0,4)}">Télécharger le tableau ODS</button></div>`:'')+
   (()=>{const c=joursEnConflit();return c.length?`<div class="warnbox" style="margin-bottom:12px"><b>⚠ Absence + heures validées le même jour</b><br>${c.map(dateLong).join(', ')} : ces jours sont comptés deux fois.<div style="height:8px"></div><button class="btn sm" data-act="fixconf">Corriger</button></div>`:''})()+
   `<div class="card compteur ${st.ok?'ok':'ko'}">
     <div class="between"><span class="mut">Heures du mois – ${monthLabel(ym)}</span>${etat}</div>
     <div class="big">${fmtH(st.total)} <span style="font-size:18px;color:var(--mut);font-weight:600">/ ${fmtH(st.objectif)}</span></div>
     <div class="bar"><i style="width:${pct}%"></i></div>
-    <div class="mut">Travaillé ${fmtH(st.real)}${st.cp?' + congés '+fmtH(st.cp):''}${st.fer?' + fériés '+fmtH(st.fer):''}${st.mal?' + maladie '+fmtH(st.mal):''}${st.autre?' + ASA '+fmtH(st.autre):''}</div>${carences(ym).length?`<div class="mut">⚠ Jour de carence (non rémunéré) : ${carences(ym).map(dateCourt).join(', ')}</div>`:''}
+    <div class="mut">${detailTotal(st)}</div>${carences(ym).length?`<div class="mut">⚠ Jour de carence (non rémunéré) : ${carences(ym).map(dateCourt).join(', ')}</div>`:''}
     <div class="mut">Prévu au planning à ce jour : ${fmtH(st.prevDate)} · ${reste>0?'Reste à faire : <b>'+fmtH(reste)+'</b>':'Contrat atteint ✔'}</div>
-    ${panier(st.plus,cumulPlus(ym))}
-    <div class="mut" style="margin-top:8px">Kilomètres professionnels du mois : <b>${fmtKm(kmMois(ym))}</b></div>
+    ${panier(ym)}
+    ${(()=>{const t=depTotaux(ym);return`<div class="mut" style="margin-top:8px">🚗 Déplacements du mois : <b>${fmtH(t.temps)} · ${fmtKm(t.km)}</b>${t.av+t.vide?` · <b style="color:var(--warn)">${t.av+t.vide} à vérifier / compléter</b>`:''}</div>`})()}
     ${st.prevTot+st.abs<st.c?`<div class="warnbox">⚠ Planning + absences du mois : ${fmtH(st.prevTot+st.abs)} sur ${S.profil.heures} h de contrat.</div>`:''}
   </div>
   <div class="card"><div class="between"><h2 style="margin:0">🌴 Mes congés ${Y}</h2><button class="btn sm" data-act="abs">Poser une absence</button></div>
@@ -438,13 +619,14 @@ function vAccueil(){
    <div class="daynav"><button class="btn ghost" data-act="dprev">◀</button><b>${dateLong(day)}</b><button class="btn ghost" data-act="dnext">▶</button></div>
    ${day!==todayStr()?`<button class="btn ghost sm" data-act="dtoday" style="margin-bottom:10px">Revenir à aujourd'hui</button>`:''}
    ${fe?`<div class="banner fer">🎉 Jour férié – ${fe}</div>`:''}${ab?`<div class="banner abs">🌴 ${ABS[ab.type]}${ab.commentaire?' – '+esc(ab.commentaire):''}</div>`:''}
-   <label>🏠 Compteur au départ de la maison</label><input inputmode="numeric" id="m_dep" data-maison="dep" value="${m.dep==null?'':m.dep}" placeholder="facultatif">
-   <div style="height:10px"></div>`;
+   <div style="height:4px"></div>`;
+  const dj=depsJour(day),parB={};dj.forEach(d=>parB[d.b.id]=d);
   if(!list.length){
     const next=S.inter.filter(i=>i.date>day&&i.statut==='prevu').sort((a,b)=>a.date.localeCompare(b.date))[0];
     html+=`<p class="mut center">Aucune intervention ce jour.</p>${next?`<button class="btn ghost" data-act="goto" data-d="${next.date}">Prochaine : ${dateLong(next.date)}</button>`:''}`;
   }
   list.forEach(i=>{
+    if(parB[i.id])html+=depRow(parB[i.id]);
     const leg=k.legs[i.id];const b=esc(benefNom(i.benefId));
     const absent=ab&&i.statut==='prevu';
     const badge=absent?'<span class="badge b-abs">Absence</span>':{prevu:'<span class="badge">Prévu</span>',encours:'<span class="badge b-run">En cours</span>',fait:'<span class="badge b-ok">Fait</span>',annule:'<span class="badge b-ko">Annulé</span>'}[i.statut]+(i.hors?' <span class="badge b-hors">Hors planning</span>':'')+(i.ajout?' <span class="badge b-hors">Ajout</span>':'')+(i.modif?' <span class="badge b-hors">Modifié</span>':'');
@@ -458,8 +640,7 @@ function vAccueil(){
         i.statut==='fait'?`<button class="btn ghost sm" data-act="mod" data-id="${i.id}">Corriger</button><button class="btn red sm" data-act="reprev" data-id="${i.id}">${i.hors?'Supprimer':'Remettre en prévu'}</button>`:''}</div></div>`;
   });
   html+=`<button class="btn ghost" data-act="hors">+ Intervention hors planning</button>
-   <label>🏠 Compteur au retour à la maison</label><input inputmode="numeric" id="m_ret" data-maison="ret" value="${m.ret==null?'':m.ret}" placeholder="facultatif">
-   <div class="info">Km professionnels du jour : <b>${fmtKm(k.total)}</b>${k.voiture!=null?' · total voiture : '+fmtKm(k.voiture):''}${S.profil.domicile?'':'<br><span class="mut">Trajets maison ↔ bénéficiaires non comptés (Réglages).</span>'}</div>
+   <div class="info">Déplacements du jour (comptés) : <b>${fmtH(dj.filter(d=>d.compte).reduce((t,d)=>t+(d.temps||0),0))} · ${fmtKm(dj.filter(d=>d.compte).reduce((t,d)=>t+(d.km||0),0))}</b><br><span class="mut">Seuls les déplacements entre deux interventions sont comptés (maison ↔ bénéficiaire à la charge de l'aide).</span></div>
   </div>`;
   return html;
 }
@@ -499,15 +680,23 @@ function vRecap(){
   const kmByDay={};
   let html=header('Récapitulatif')+`<div class="card"><div class="daynav"><button class="btn ghost" data-act="mprev">◀</button><b>${monthLabel(ym)}</b><button class="btn ghost" data-act="mnext">▶</button></div>
   <div class="tot"><div><span class="mut">Contrat</span><b>${S.profil.heures} h</b></div><div><span class="mut">Prévu au planning</span><b>${fmtH(st.prevTot)}</b></div>
-  <div><span class="mut">Travaillé</span><b>${fmtH(st.real)}</b></div><div><span class="mut">Congés payés</span><b>${fmtH(st.cp)}</b></div>
-  <div><span class="mut">Jours fériés</span><b>${fmtH(st.fer)}</b></div><div><span class="mut">Maladie${carences(ym).length?' (dont '+carences(ym).length+' j carence)':''}</span><b>${fmtH(st.mal)}</b></div><div><span class="mut">Absences autorisées</span><b>${fmtH(st.autre)}</b></div><div><span class="mut">Heures d'une journée</span><b>${fmtH(forfaitJour())}</b></div>
+  <div><span class="mut">Travaillé${st.dim||st.ferT?' (dont dim. '+fmtH(st.dim)+', fériés '+fmtH(st.ferT)+')':''}</span><b>${fmtH(st.real)}</b></div><div><span class="mut">Temps de trajet</span><b>${fmtH(st.trajet)}</b></div>
+  <div><span class="mut">Congés payés</span><b>${fmtH(st.cp)}</b></div><div><span class="mut">Fériés non travaillés</span><b>${fmtH(st.fer)}</b></div>
+  <div><span class="mut">Maladie${carences(ym).length?' (dont '+carences(ym).length+' j carence)':''}</span><b>${fmtH(st.mal)}</b></div>
+  ${[['at','Accident de travail'],['autre','Congé exceptionnel'],['form','Formation'],['recup','Récupération']].filter(([k])=>st[k]).map(([k,l])=>`<div><span class="mut">${l}</span><b>${fmtH(st[k])}</b></div>`).join('')}
   <div><span class="mut">Total du mois</span><b style="color:${st.total>=st.objectif?'var(--ok)':'var(--ko)'}">${fmtH(st.total)}</b></div><div><span class="mut">Écart / contrat</span><b>${fmtH(st.total-st.c)}</b></div>
-  <div><span class="mut">Km professionnels</span><b>${fmtKm(km)}</b></div><div><span class="mut">Indemnité km</span><b>${taux?(km*taux).toLocaleString('fr-FR',{style:'currency',currency:'EUR'}):'–'}</b></div></div>
-  ${panier(st.plus,cumulPlus(ym))}<div style="height:10px"></div><button class="btn ghost" data-act="csv" data-mode="fichier">📄 Télécharger le tableau (LibreOffice / Excel)</button><div style="height:8px"></div><button class="btn ghost" data-act="csv">📋 Copier le tableau</button></div>
-  <div class="card" style="overflow-x:auto"><table><tr><th>Date</th><th>Bénéf.</th><th>Prévu</th><th>Réel</th><th>Durée</th><th>Km</th></tr>`;
-  list.forEach(i=>{if(!kmByDay[i.date])kmByDay[i.date]=kmJour(i.date);const l=kmByDay[i.date].legs[i.id];const kmi=l?(l.trajet||0)+l.pendant:0;
+  <div><span class="mut">Km professionnels</span><b>${fmtKm(km)}</b></div><div><span class="mut">Indemnité km</span><b>${taux?(km*taux).toLocaleString('fr-FR',{style:'currency',currency:'EUR'}):'–'}</b></div><div><span class="mut">Heures d'une journée</span><b>${fmtH(forfaitJour())}</b></div></div>
+  ${panier(ym)}<div style="height:10px"></div><button class="btn" data-act="ods" data-y="${ym.slice(0,4)}">📊 Fichier ODS ${ym.slice(0,4)} (année, mois, km, temps)</button><div style="height:8px"></div><button class="btn ghost" data-act="csv" data-mode="fichier">📄 Détail du mois (CSV)</button><div style="height:8px"></div><button class="btn ghost" data-act="csv">📋 Copier le tableau</button></div>
+  ${(()=>{const t=depTotaux(ym),ds=depsMois(ym);return`<div class="card"><h2>🚗 Déplacements du mois</h2>
+   <div class="tot"><div><span class="mut">Temps compté</span><b>${fmtH(t.temps)}</b></div><div><span class="mut">Km comptés</span><b>${fmtKm(t.km)}</b></div>
+   <div><span class="mut">Vérifiés</span><b style="color:var(--ok)">${t.va}</b></div><div><span class="mut">À vérifier</span><b style="color:var(--warn)">${t.av}</b></div>
+   <div><span class="mut">À compléter (vides)</span><b>${t.vide}</b></div><div><span class="mut">Invalidés</span><b style="color:var(--ko)">${t.inv}</b></div></div>
+   ${t.av?`<div style="height:10px"></div><button class="btn ghost" data-act="dvalall">✔ Valider les ${t.av} déplacements remplis</button>`:''}
+   <div style="height:10px"></div>${ds.length?ds.map(d=>depRow(d,true)).join(''):'<p class="mut">Aucun déplacement entre deux interventions ce mois-ci.</p>'}</div>`})()}
+  <div class="card" style="overflow-x:auto"><h2>Interventions du mois</h2><table><tr><th>Date</th><th>Bénéf.</th><th>Prévu</th><th>Réel</th><th>Durée</th></tr>`;
+  list.forEach(i=>{
     const ab=i.statut==='prevu'&&absenceDe(i.date),fe=ferie(i.date);
-    html+=`<tr style="${i.statut==='annule'?'color:#991b1b':ab?'color:#1e40af':''}"><td>${dateCourt(i.date)}${fe?' 🎉':''}</td><td>${esc(benefNom(i.benefId))}</td><td>${i.hors?'—':i.prevDebut+'–'+i.prevFin}</td><td>${ab?ABS[ab.type]:i.statut==='annule'?'Annulé':i.reelDebut?i.reelDebut+'–'+(i.reelFin||'…'):''}</td><td>${i.statut==='fait'?fmtH(dureeReel(i)):''}</td><td>${kmi?fmtKm(kmi):''}</td></tr>${i.commentaire?`<tr><td></td><td colspan="5" style="color:#92400e">💬 ${esc(i.commentaire)}</td></tr>`:''}`});
+    html+=`<tr style="${i.statut==='annule'?'color:#991b1b':ab?'color:#1e40af':''}"><td>${dateCourt(i.date)}${fe?' 🎉':''}</td><td>${esc(benefNom(i.benefId))}</td><td>${i.hors?'—':i.prevDebut+'–'+i.prevFin}</td><td>${ab?ABS[ab.type]:i.statut==='annule'?'Annulé':i.reelDebut?i.reelDebut+'–'+(i.reelFin||'…'):''}</td><td>${i.statut==='fait'?fmtH(dureeReel(i)):''}</td></tr>${i.commentaire?`<tr><td></td><td colspan="4" style="color:#92400e">💬 ${esc(i.commentaire)}</td></tr>`:''}`});
   html+='</table></div>';
   return html;
 }
@@ -521,9 +710,10 @@ function vReglages(){
   <div class="info">Heures d'une journée (calculées) : <b>${fmtH(forfaitJour())}</b> = ${p.heures} h ÷ (${joursP().length} j × 52 ÷ 12)</div>
   <label>Date d'entrée (si arrivée en cours d'année, facultatif)</label><input type="date" id="r_e" value="${p.entree||''}">
   <label>Report de congés de l'an dernier (jours, si autorisé)</label><input id="r_s" inputmode="decimal" value="${p.report||0}">
+  <label>Report du panier d'heures au début du suivi (heures)</label><input id="r_p" inputmode="decimal" value="${String(p.reportPanier||0).replace('.',',')}">
+  <label>Début du suivi dans l'appli (mois)</label><input type="month" id="r_d" value="${debutSuivi()}">
   <div class="info">Droit à congés ${new Date().getFullYear()} : <b>${nj(droitConges(new Date().getFullYear()))} j</b> = 5 × ${joursP().length} jours par semaine${p.entree?' (au prorata)':''}</div>
   <label>Indemnité kilométrique (€ par km, facultatif)</label><input id="r_t" inputmode="decimal" value="${p.taux||''}" placeholder="ex. 0,40">
-  <label style="display:flex;gap:8px;align-items:center;color:var(--txt)"><input type="checkbox" id="r_dom" style="width:auto" ${p.domicile?'checked':''}> Compter les trajets maison ↔ 1er et dernier bénéficiaire</label>
   <div style="height:10px"></div><button class="btn" data-act="rsave">Enregistrer</button></div>
   <div class="card"><h2>Données</h2><p class="mut">Les données restent sur ce téléphone. Sauvegarde régulièrement (une fois par mois au moins), et garde le fichier en lieu sûr (mail, Drive…).</p>
   <button class="btn" data-act="backup">💾 Sauvegarder dans un fichier</button><div style="height:8px"></div>
@@ -545,7 +735,7 @@ function render(){
 /* ---------- Démo ---------- */
 function demo(){
   const t=todayStr(),ym=t.slice(0,7),[y,mo]=ym.split('-').map(Number);
-  S=blank();S.profil={nom:'Marie Dupont',heures:104,taux:0.4,domicile:false,jours:[1,2,3,4,5],report:2};
+  S=blank();S.profil={nom:'Marie Dupont',heures:104,taux:0.4,domicile:false,jours:[1,2,3,4,5],report:2,reportPanier:49.7,debut:addMonth(ym,-1)};
   S.abs=[{id:uid(),type:'cp',debut:y+'-02-09',fin:y+'-02-13',commentaire:'Vacances d\'hiver'},{id:uid(),type:'cp',debut:ym+'-09',fin:ym+'-10',commentaire:'Pont du 11 novembre'},{id:uid(),type:'maladie',debut:ym+'-16',fin:ym+'-17',commentaire:'Arrêt de travail'}];
   const A={id:uid(),nom:'Mme Martin',adresse:'Saint-Clair'},B={id:uid(),nom:'M. Bernard',adresse:'Lavit'},C={id:uid(),nom:'Mme Petit',adresse:"Valence d'Agen"};
   S.benef=[A,B,C];
@@ -580,6 +770,12 @@ function demo(){
       odo+=9;S.maison[ds].ret=odo;odo+=(d*7)%13;
     }
   }
+  const tj=Number(t.slice(8));let inval=false;S.dep={};
+  [...new Set(S.inter.map(i=>i.date))].sort().forEach(d=>depsJour(d).forEach(dp=>{
+    const ref={[A.id+'>'+B.id]:[15,8],[B.id+'>'+C.id]:[20,12]}[dp.de+'>'+dp.vers];if(!ref)return;
+    const cm=d.startsWith(ym),n=Number(d.slice(8));if(cm&&n>=tj-4)return;
+    if(cm&&!inval&&dp.vers===C.id&&n>5){inval=true;setDep(dp,{temps:35,km:26,statut:'invalide',commentaire:'Détour personnel (pharmacie perso)'});return}
+    setDep(dp,{temps:ref[0],km:ref[1],statut:cm&&n%3===0?'aVerifier':'valide'})}));
   S.valide[ym]=ym+'-01';S.demo=true;UI.tab='accueil';UI.day=t;UI.month=ym;save();render();
 }
 
@@ -589,7 +785,7 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('[data-act]');if(!el)return;
   const a=el.dataset.act,i=el.dataset.id?S.inter.find(x=>x.id===el.dataset.id):null;
   switch(a){
-    case'inscrire':{const n=val('i_nom').trim(),h=num('i_h');if(!n||!h){toast('Indique ton nom et tes heures de contrat.');return}S.profil={nom:n,heures:h,taux:0,domicile:false,jours:lireJours(),report:num('i_s')||0,entree:val('i_e')||''};if(!S.profil.jours.length){S.profil=null;toast('Coche au moins un jour travaillé.');return}save();render();break}
+    case'inscrire':{const n=val('i_nom').trim(),h=num('i_h');if(!n||!h){toast('Indique ton nom et tes heures de contrat.');return}S.profil={nom:n,heures:h,taux:0,domicile:false,jours:lireJours(),report:num('i_s')||0,entree:val('i_e')||'',reportPanier:num('i_p')||0,debut:todayStr().slice(0,7)};if(!S.profil.jours.length){S.profil=null;toast('Coche au moins un jour travaillé.');return}save();render();break}
     case'demo':demo();break;
     case'arr':actArrivee(i);break;case'dep':actDepart(i);break;case'ann':actAnnuler(i);break;case'mod':actModifier(i);break;
     case'reprev':modal(i.hors?'Supprimer l\'intervention ?':'Remettre en prévu ?',`<p>${esc(benefNom(i.benefId))} · ${dateLong(i.date)}${i.reelDebut?' · '+i.reelDebut+' – '+i.reelFin:''}</p><p class="mut">${i.hors?'Cette intervention hors planning sera supprimée.':'Les heures réelles et les kilomètres saisis seront effacés. L\'intervention redevient « prévue ».'}</p>`,()=>{remettrePrevu(i)},null,i.hors?'Supprimer':'Remettre en prévu');break;
@@ -620,14 +816,20 @@ document.addEventListener('click',e=>{
       break;
     case'rsave':{const h=num('r_h');if(!val('r_nom').trim()||!h){toast('Nom et heures obligatoires.');return}
       const jr=lireJours();if(!jr.length){toast('Coche au moins un jour travaillé.');return}
-      Object.assign(S.profil,{jours:jr,report:num('r_s')||0,entree:val('r_e')||'',nom:val('r_nom').trim(),heures:h,taux:num('r_t')||0,domicile:document.getElementById('r_dom').checked});save();render();toast('Réglages enregistrés.');break}
+      Object.assign(S.profil,{reportPanier:num('r_p')||0,debut:val('r_d')||debutSuivi(),jours:jr,report:num('r_s')||0,entree:val('r_e')||'',nom:val('r_nom').trim(),heures:h,taux:num('r_t')||0,domicile:false});save();render();toast('Réglages enregistrés.');break}
     case'reset':modal('Tout effacer ?','<p>Toutes les données de ce téléphone seront supprimées.</p>',()=>{S=blank();UI.tab='accueil'},null,'Effacer');break;
     case'backup':{const d=todayStr();S.derniereSauvegarde=d;save();telecharger(JSON.stringify(S,null,1),'mes-heures-sauvegarde-'+d+'.json','application/json');render();break}
+    case'ods':exporterOds(Number(el.dataset.y));break;
+    case'dedit':{const dp=trouverDep(el.dataset.d,el.dataset.k);if(dp)actDep(dp);break}
+    case'dval':{const dp=trouverDep(el.dataset.d,el.dataset.k);if(dp){setDep(dp,{statut:dp.statut==='valide'?'aVerifier':'valide'});save();render()}break}
+    case'dinv':{const dp=trouverDep(el.dataset.d,el.dataset.k);if(dp){setDep(dp,{statut:dp.statut==='invalide'?'aVerifier':'invalide'});save();render()}break}
+    case'dsug':{const dp=trouverDep(el.dataset.d,el.dataset.k),sg=dp&&suggestion(dp);if(sg){setDep(dp,{temps:sg.temps,km:sg.km});save();render()}break}
+    case'dvalall':{const l=depsMois(UI.month).filter(d=>d.rempli&&d.statut==='aVerifier');modal('Valider les déplacements ?',`<p>${l.length} déplacement(s) rempli(s) de ${monthLabel(UI.month)} vont passer en « Vérifié ».</p>`,()=>{l.forEach(d=>setDep(d,{statut:'valide'}))},null,'Valider');break}
     case'restore':document.getElementById('f_restore').click();break;
     case'csv':{
-      const rows=[['Date','Bénéficiaire','Prévu début','Prévu fin','Réel début','Réel fin','Durée (h)','Statut','Km','Commentaire']];const cache={};
+      const rows=[['Date','Bénéficiaire','Prévu début','Prévu fin','Réel début','Réel fin','Durée (h)','Statut','Commentaire']];const cache={};
       interMonth(UI.month).forEach(i=>{if(!cache[i.date])cache[i.date]=kmJour(i.date);const l=cache[i.date].legs[i.id];
-        rows.push([i.date,benefNom(i.benefId),i.prevDebut||'',i.prevFin||'',i.reelDebut||'',i.reelFin||'',(dureeReel(i)/60).toFixed(2).replace('.',','),i.hors?'hors planning':(i.statut==='prevu'&&absenceDe(i.date))?ABS[absenceDe(i.date).type]:i.statut,l?String((l.trajet||0)+l.pendant).replace('.',','):'',i.commentaire||''])});
+        rows.push([i.date,benefNom(i.benefId),i.prevDebut||'',i.prevFin||'',i.reelDebut||'',i.reelFin||'',(dureeReel(i)/60).toFixed(2).replace('.',','),i.hors?'hors planning':(i.statut==='prevu'&&absenceDe(i.date))?ABS[absenceDe(i.date).type]:i.statut,i.commentaire||''])});
       if(el.dataset.mode==='fichier'){const csv='\ufeff'+rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(';')).join('\r\n');telecharger(csv,'mes-heures-'+UI.month+'.csv','text/csv');break}
       const txt=rows.map(r=>r.join('\t')).join('\n');
       try{navigator.clipboard.writeText(txt).then(()=>toast('Tableau copié ✔ Colle-le dans LibreOffice Calc.'),()=>toast('Copie refusée par le navigateur.'))}catch(err){toast('Copie impossible ici.')}
@@ -640,7 +842,7 @@ document.addEventListener('change',e=>{
   S.maison[UI.day][k]=v===''?null:Number(v);save();render();
 });
 function telecharger(txt,nom,type){
-  try{const b=new Blob([txt],{type}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=nom;document.body.appendChild(a);a.click();
+  try{const b=txt instanceof Blob?txt:new Blob([txt],{type}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=nom;document.body.appendChild(a);a.click();
     setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);toast('Fichier « '+nom+' » enregistré dans tes téléchargements.')}
   catch(e){toast('Téléchargement impossible ici (fonctionne dans l\'appli installée).')}}
 document.addEventListener('change',e=>{
@@ -650,6 +852,7 @@ document.addEventListener('change',e=>{
     modal('Restaurer la sauvegarde ?',`<p>Profil : <b>${esc(d.profil.nom)}</b> · ${d.inter.length} interventions.</p><div class="warnbox">⚠ Les données actuelles de ce téléphone seront remplacées.</div>`,()=>{S=Object.assign(blank(),d);UI.tab='accueil'},null,'Restaurer')};
   r.readAsText(e.target.files[0]);e.target.value='';
 });
+try{if(S.profil)migrerTrajets()}catch(e){}
 try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
 try{if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
 render();

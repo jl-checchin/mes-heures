@@ -146,8 +146,14 @@ function feries(y){if(_fer[y])return _fer[y];
   return _fer[y]=r}
 const ferie=d=>feries(Number(d.slice(0,4)))[d]||null;
 const joursP=()=>(S.profil&&S.profil.jours&&S.profil.jours.length)?S.profil.jours:[1,2,3,4,5];
-const jourTravaille=d=>joursP().includes(parse(d).getDay());
-function forfaitJour(){return (Number(S.profil.heures)||0)*60/(joursP().length*52/12)}
+const weDemi=()=>!!(S.profil&&S.profil.we==='demi');
+/* nombre moyen de jours travaillés par semaine (un week-end sur deux = moitié des jours de week-end cochés) */
+function nbSemaine(){const j=joursP(),we=j.filter(x=>x===0||x===6).length;return j.length-we+we*(weDemi()?0.5:1)}
+const nbSemTxt=()=>nj(nbSemaine());
+function jourTravaille(d){const wd=parse(d).getDay();if(!joursP().includes(wd))return false;
+  if((wd===0||wd===6)&&weDemi())return S.inter.some(i=>i.date===d&&i.statut!=='annule'); /* week-end travaillé seulement s'il est au planning */
+  return true}
+function forfaitJour(){return (Number(S.profil.heures)||0)*60/(nbSemaine()*52/12)}
 const ABS={cp:'Congés payés',maladie:'Maladie',at:'Accident de travail',autre:'Congé exceptionnel',formation:'Formation',recup:'Récupération (panier)'};
 function absenceDe(d){return (S.abs||[]).find(a=>a.debut<=d&&d<=a.fin)||null}
 function joursDecomptes(a){ /* jours ouvrés : jours travaillés de l'agent, hors fériés */
@@ -164,7 +170,7 @@ function joursAbs(ym,type){const r=[];const[y,m]=ym.split('-').map(Number),nb=ne
   for(let d=1;d<=nb;d++){const ds=ym+'-'+pad(d);if(!jourTravaille(ds)||ferie(ds))continue;const a=absenceDe(ds);if(a&&a.type===type)r.push(ds)}return r}
 function carences(ym){return (S.abs||[]).filter(a=>a.type==='maladie'&&a.debut.startsWith(ym)).map(a=>a.debut)}
 function droitConges(y){
-  let droit=5*joursP().length;const e=S.profil.entree;
+  let droit=5*nbSemaine();const e=S.profil.entree;
   if(e&&e>y+'-01-01'){if(e>y+'-12-31')return 0;
     const deb=parse(e),fin=new Date(y,11,31),tot=(new Date(y,11,31)-new Date(y,0,1))/864e5+1;
     droit=Math.round(droit*((fin-deb)/864e5+1)/tot*2)/2}
@@ -175,6 +181,8 @@ function conges(y){
   const bonus=fen>=7?2:fen>=5?1:0,droit=droitConges(y),report=Number(S.profil.report)||0;
   return{pris,fen,bonus,droit,report,restant:droit+report+bonus-pris}}
 const nj=v=>v.toLocaleString('fr-FR');
+function weHTML(v){return`<label>Week-ends (samedi / dimanche cochés)</label><select id="we_r"><option value="tous" ${v!=='demi'?'selected':''}>Tous les week-ends</option><option value="demi" ${v==='demi'?'selected':''}>Un week-end sur deux</option></select>
+  <div class="mut" style="margin-top:4px">Un sur deux : un samedi ou dimanche ne compte comme jour travaillé que s'il y a une intervention prévue ce jour-là.</div>`}
 function joursHTML(sel){return'<div class="jours">'+[[1,'lun.'],[2,'mar.'],[3,'mer.'],[4,'jeu.'],[5,'ven.'],[6,'sam.'],[0,'dim.']].map(([v,l])=>`<label><input type="checkbox" class="jr" value="${v}" ${sel.includes(v)?'checked':''}>${l}</label>`).join('')+'</div>'}
 const lireJours=()=>[...document.querySelectorAll('.jr:checked')].map(e=>Number(e.value));
 
@@ -583,7 +591,7 @@ function vInscription(){
   <div class="card"><h2>Inscription</h2>
   <label>Prénom et nom</label><input id="i_nom" placeholder="Marie Dupont">
   <label>Heures du contrat par mois</label><input id="i_h" inputmode="decimal" placeholder="115">
-  <label>Jours travaillés dans la semaine</label>${joursHTML([1,2,3,4,5])}
+  <label>Jours travaillés dans la semaine</label>${joursHTML([1,2,3,4,5])}${weHTML('tous')}
   <label>Date d'entrée (si arrivée cette année, facultatif)</label><input type="date" id="i_e">
   <label>Report de congés de l'an dernier (jours, facultatif)</label><input id="i_s" inputmode="decimal" placeholder="0">
   <label>Report du panier d'heures (heures, ex. 49,70)</label><input id="i_p" inputmode="decimal" placeholder="0">
@@ -613,7 +621,7 @@ function vAccueil(){
   </div>
   <div class="card"><div class="between"><h2 style="margin:0">🌴 Mes congés ${Y}</h2><button class="btn sm" data-act="abs">Poser une absence</button></div>
     <div class="tot" style="margin-top:10px"><div><span class="mut">Restants</span><b>${nj(cg.restant)} j</b></div><div><span class="mut">Pris</span><b>${cg.pris} j</b></div>
-    <div><span class="mut">Droit ${Y} (5 × ${joursP().length} j)</span><b>${nj(cg.droit)} j</b></div><div><span class="mut">Fractionnement</span><b>+${cg.bonus} j</b></div></div>
+    <div><span class="mut">Droit ${Y} (5 × ${nbSemTxt()} j)</span><b>${nj(cg.droit)} j</b></div><div><span class="mut">Fractionnement</span><b>+${cg.bonus} j</b></div></div>
     <div class="mut" style="margin-top:6px">${cg.report?'Report : '+nj(cg.report)+' j · ':''}${cg.fen} j posés en janv.–mars / oct.–déc.${cg.bonus<2?' (jour suivant à '+(cg.bonus?7:5)+' j)':''}</div></div>
   <div class="card">
    <div class="daynav"><button class="btn ghost" data-act="dprev">◀</button><b>${dateLong(day)}</b><button class="btn ghost" data-act="dnext">▶</button></div>
@@ -706,13 +714,13 @@ function vReglages(){
   return header('Réglages')+`<div class="card"><h2>Mon profil</h2>
   <label>Prénom et nom</label><input id="r_nom" value="${esc(p.nom)}">
   <label>Heures du contrat par mois</label><input id="r_h" inputmode="decimal" value="${p.heures}">
-  <label>Jours travaillés dans la semaine</label>${joursHTML(joursP())}
-  <div class="info">Heures d'une journée (calculées) : <b>${fmtH(forfaitJour())}</b> = ${p.heures} h ÷ (${joursP().length} j × 52 ÷ 12)</div>
+  <label>Jours travaillés dans la semaine</label>${joursHTML(joursP())}${weHTML(p.we)}
+  <div class="info">Heures d'une journée (calculées) : <b>${fmtH(forfaitJour())}</b> = ${p.heures} h ÷ (${nbSemTxt()} j × 52 ÷ 12)</div>
   <label>Date d'entrée (si arrivée en cours d'année, facultatif)</label><input type="date" id="r_e" value="${p.entree||''}">
   <label>Report de congés de l'an dernier (jours, si autorisé)</label><input id="r_s" inputmode="decimal" value="${p.report||0}">
   <label>Report du panier d'heures au début du suivi (heures)</label><input id="r_p" inputmode="decimal" value="${String(p.reportPanier||0).replace('.',',')}">
   <label>Début du suivi dans l'appli (mois)</label><input type="month" id="r_d" value="${debutSuivi()}">
-  <div class="info">Droit à congés ${new Date().getFullYear()} : <b>${nj(droitConges(new Date().getFullYear()))} j</b> = 5 × ${joursP().length} jours par semaine${p.entree?' (au prorata)':''}</div>
+  <div class="info">Droit à congés ${new Date().getFullYear()} : <b>${nj(droitConges(new Date().getFullYear()))} j</b> = 5 × ${nbSemTxt()} jours par semaine (moyenne)${p.entree?' (au prorata)':''}</div>
   <label>Indemnité kilométrique (€ par km, facultatif)</label><input id="r_t" inputmode="decimal" value="${p.taux||''}" placeholder="ex. 0,40">
   <div style="height:10px"></div><button class="btn" data-act="rsave">Enregistrer</button></div>
   <div class="card"><h2>Données</h2><p class="mut">Les données restent sur ce téléphone. Sauvegarde régulièrement (une fois par mois au moins), et garde le fichier en lieu sûr (mail, Drive…).</p>
@@ -785,7 +793,7 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('[data-act]');if(!el)return;
   const a=el.dataset.act,i=el.dataset.id?S.inter.find(x=>x.id===el.dataset.id):null;
   switch(a){
-    case'inscrire':{const n=val('i_nom').trim(),h=num('i_h');if(!n||!h){toast('Indique ton nom et tes heures de contrat.');return}S.profil={nom:n,heures:h,taux:0,domicile:false,jours:lireJours(),report:num('i_s')||0,entree:val('i_e')||'',reportPanier:num('i_p')||0,debut:todayStr().slice(0,7)};if(!S.profil.jours.length){S.profil=null;toast('Coche au moins un jour travaillé.');return}save();render();break}
+    case'inscrire':{const n=val('i_nom').trim(),h=num('i_h');if(!n||!h){toast('Indique ton nom et tes heures de contrat.');return}S.profil={nom:n,heures:h,taux:0,domicile:false,we:val('we_r')||'tous',jours:lireJours(),report:num('i_s')||0,entree:val('i_e')||'',reportPanier:num('i_p')||0,debut:todayStr().slice(0,7)};if(!S.profil.jours.length){S.profil=null;toast('Coche au moins un jour travaillé.');return}save();render();break}
     case'demo':demo();break;
     case'arr':actArrivee(i);break;case'dep':actDepart(i);break;case'ann':actAnnuler(i);break;case'mod':actModifier(i);break;
     case'reprev':modal(i.hors?'Supprimer l\'intervention ?':'Remettre en prévu ?',`<p>${esc(benefNom(i.benefId))} · ${dateLong(i.date)}${i.reelDebut?' · '+i.reelDebut+' – '+i.reelFin:''}</p><p class="mut">${i.hors?'Cette intervention hors planning sera supprimée.':'Les heures réelles et les kilomètres saisis seront effacés. L\'intervention redevient « prévue ».'}</p>`,()=>{remettrePrevu(i)},null,i.hors?'Supprimer':'Remettre en prévu');break;
@@ -815,7 +823,7 @@ document.addEventListener('click',e=>{
       else{S.inter=S.inter.filter(x=>x!==i);save();render()}
       break;
     case'rsave':{const h=num('r_h');if(!val('r_nom').trim()||!h){toast('Nom et heures obligatoires.');return}
-      const jr=lireJours();if(!jr.length){toast('Coche au moins un jour travaillé.');return}
+      const jr=lireJours();if(!jr.length){toast('Coche au moins un jour travaillé.');return}S.profil.we=val('we_r')||'tous';
       Object.assign(S.profil,{reportPanier:num('r_p')||0,debut:val('r_d')||debutSuivi(),jours:jr,report:num('r_s')||0,entree:val('r_e')||'',nom:val('r_nom').trim(),heures:h,taux:num('r_t')||0,domicile:false});save();render();toast('Réglages enregistrés.');break}
     case'reset':modal('Tout effacer ?','<p>Toutes les données de ce téléphone seront supprimées.</p>',()=>{S=blank();UI.tab='accueil'},null,'Effacer');break;
     case'backup':{const d=todayStr();S.derniereSauvegarde=d;save();telecharger(JSON.stringify(S,null,1),'mes-heures-sauvegarde-'+d+'.json','application/json');render();break}

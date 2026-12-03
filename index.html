@@ -338,33 +338,40 @@ function actDepart(i){
     if(km!=null&&km>i.kmArrivee)r.push("km roulés pendant l'intervention");return r}
 }
 function actAnnuler(i){
-  modal('Annuler l\'intervention',`<div class="mut">${esc(benefNom(i.benefId))} · ${dateLong(i.date)} · ${i.prevDebut} – ${i.prevFin}</div>
+  modal('Annuler l\'intervention',`<div class="mut">${esc(benefNom(i.benefId))} · ${dateLong(i.date)} · prévu ${i.prevDebut} – ${i.prevFin}</div>
+    <p class="mut">L'intervention n'a pas eu lieu : ses heures ne seront pas comptées.</p>
     <label>Motif (obligatoire)</label><textarea id="f_c" placeholder="Bénéficiaire absent, hospitalisation…"></textarea>`,
-  ()=>{const c=val('f_c').trim();if(!c)return'Indique le motif.';i.statut='annule';i.commentaire=c},null,'Confirmer l\'annulation');
+  ()=>{const c=val('f_c').trim();if(!c)return'Indique le motif.';Object.assign(i,{statut:'annule',commentaire:c,reelDebut:null,reelFin:null,auto:false})},null,'Confirmer l\'annulation');
 }
 function actModifier(i){
-  modal('Modifier – '+esc(benefNom(i.benefId)),`
-    <div class="row"><div><label>Arrivée</label><input type="time" id="f_h1" value="${i.reelDebut||''}"></div><div><label>Départ</label><input type="time" id="f_h2" value="${i.reelFin||''}"></div></div>
-    <div class="row"><div><label>Compteur arrivée</label><input inputmode="numeric" id="f_k1" value="${i.kmArrivee==null?'':i.kmArrivee}"></div><div><label>Compteur départ</label><input inputmode="numeric" id="f_k2" value="${i.kmDepart==null?'':i.kmDepart}"></div></div>
-    <label>Commentaire (facultatif)</label><textarea id="f_c">${esc(i.commentaire)}</textarea>`,
-  ()=>{const h1=val('f_h1'),h2=val('f_h2'),k1=num('f_k1'),k2=num('f_k2'),c=val('f_c').trim();
+  modal('Modifier – '+esc(benefNom(i.benefId)),`<div class="mut">${dateLong(i.date)}${i.prevDebut?' · prévu '+i.prevDebut+' – '+i.prevFin:''}</div>
+    <div class="row"><div><label>Arrivée réelle</label><input type="time" id="f_h1" value="${i.reelDebut||i.prevDebut||''}"></div><div><label>Départ réel</label><input type="time" id="f_h2" value="${i.reelFin||i.prevFin||''}"></div></div>
+    <label>Pourquoi ce changement ? (obligatoire)</label><textarea id="f_c" placeholder="Retard, prolongation, demande du bénéficiaire…">${esc(i.commentaire)}</textarea>`,
+  ()=>{const h1=val('f_h1'),h2=val('f_h2'),c=val('f_c').trim();
     if(!h1||!h2||toMin(h2)<=toMin(h1))return'Vérifie les heures.';
-    if(k1==null||k2==null||k2<k1)return'Vérifie les compteurs.';
-    Object.assign(i,{reelDebut:h1,reelFin:h2,kmArrivee:k1,kmDepart:k2,commentaire:c,statut:'fait'});});
+    if(!c)return'Indique pourquoi les horaires ont changé.';
+    Object.assign(i,{reelDebut:h1,reelFin:h2,commentaire:c,statut:'fait',auto:false,modif:true});},null,'Enregistrer');
 }
+/* ---------- Validation automatique du planning ---------- */
+function autoValider(){
+  const t=todayStr(),nm=toMin(nowHM());let ch=false;
+  S.inter.forEach(i=>{
+    if(i.hors||!i.prevFin)return;
+    const passe=i.date<t||(i.date===t&&toMin(i.prevFin)<=nm);if(!passe||absenceDe(i.date))return;
+    if(i.statut==='prevu'){Object.assign(i,{statut:'fait',reelDebut:i.prevDebut,reelFin:i.prevFin,auto:true});ch=true}
+    else if(i.statut==='encours'){Object.assign(i,{statut:'fait',reelFin:i.reelFin||i.prevFin});ch=true}
+  });
+  if(ch)save()}
 function actHors(day){
   if(!S.benef.length)return toast("Ajoute d'abord un bénéficiaire (onglet Planning).");
-  const dc=dernierCompteur(day);
   modal('Intervention hors planning',`<div class="mut">${dateLong(day)}</div>
     <label>Bénéficiaire</label><select id="f_b">${S.benef.map(b=>`<option value="${b.id}">${esc(b.nom)}</option>`).join('')}</select>
     <div class="row"><div><label>Arrivée</label><input type="time" id="f_h1"></div><div><label>Départ</label><input type="time" id="f_h2"></div></div>
-    <div class="row"><div><label>Compteur arrivée</label><input inputmode="numeric" id="f_k1" value="${dc!=null?dc:''}"></div><div><label>Compteur départ</label><input inputmode="numeric" id="f_k2" value="${dc!=null?dc:''}"></div></div>
     <label>Pourquoi ? (obligatoire)</label><textarea id="f_c" placeholder="Remplacement d'une collègue, urgence…"></textarea>`,
-  ()=>{const h1=val('f_h1'),h2=val('f_h2'),k1=num('f_k1'),k2=num('f_k2'),c=val('f_c').trim();
+  ()=>{const h1=val('f_h1'),h2=val('f_h2'),c=val('f_c').trim();
     if(!h1||!h2||toMin(h2)<=toMin(h1))return'Vérifie les heures.';
-    if(k1==null||k2==null||k2<k1)return'Vérifie les compteurs.';
     if(!c)return'Le motif est obligatoire.';
-    S.inter.push({id:uid(),date:day,benefId:val('f_b'),prevDebut:null,prevFin:null,hors:true,statut:'fait',reelDebut:h1,reelFin:h2,kmArrivee:k1,kmDepart:k2,commentaire:c});});
+    S.inter.push({id:uid(),date:day,benefId:val('f_b'),prevDebut:null,prevFin:null,hors:true,statut:'fait',reelDebut:h1,reelFin:h2,kmArrivee:null,kmDepart:null,commentaire:c});});
 }
 
 function actAbsence(){
@@ -637,15 +644,13 @@ function vAccueil(){
     if(parB[i.id])html+=depRow(parB[i.id]);
     const leg=k.legs[i.id];const b=esc(benefNom(i.benefId));
     const absent=ab&&i.statut==='prevu';
-    const badge=absent?'<span class="badge b-abs">Absence</span>':{prevu:'<span class="badge">Prévu</span>',encours:'<span class="badge b-run">En cours</span>',fait:'<span class="badge b-ok">Fait</span>',annule:'<span class="badge b-ko">Annulé</span>'}[i.statut]+(i.hors?' <span class="badge b-hors">Hors planning</span>':'')+(i.ajout?' <span class="badge b-hors">Ajout</span>':'')+(i.modif?' <span class="badge b-hors">Modifié</span>':'');
+    const badge=absent?'<span class="badge b-abs">Absence</span>':{prevu:'<span class="badge">Prévu</span>',encours:'<span class="badge b-run">En cours</span>',fait:'<span class="badge b-ok">Fait</span>'+(i.auto?' <span class="badge">auto</span>':''),annule:'<span class="badge b-ko">Annulé</span>'}[i.statut]+(i.hors?' <span class="badge b-hors">Hors planning</span>':'')+(i.ajout?' <span class="badge b-hors">Ajout</span>':'')+(i.modif?' <span class="badge b-hors">Modifié</span>':'');
     html+=`<div class="inter ${i.statut}"><div class="between"><span class="nom">${b}</span>${badge}</div>
       <div class="mut">${i.hors?'Non prévue':'Prévu '+i.prevDebut+' – '+i.prevFin}${i.reelDebut?' · Réel '+i.reelDebut+' – '+(i.reelFin||'…'):''}${i.statut==='fait'?' · <b>'+fmtH(dureeReel(i))+'</b>':''}</div>
-      ${i.kmArrivee!=null?`<div class="km">🚗 Compteur ${i.kmArrivee}${i.kmDepart!=null?' → '+i.kmDepart:''}${leg&&leg.trajet!=null?' · trajet '+fmtKm(leg.trajet):''}${leg&&leg.pendant?' · pendant '+fmtKm(leg.pendant):''}</div>`:''}
       ${i.commentaire?`<div class="com">💬 ${esc(i.commentaire)}</div>`:''}
       <div class="acts">${
-        absent?'':i.statut==='prevu'?`<button class="btn" data-act="arr" data-id="${i.id}">Arrivée</button><button class="btn red" data-act="ann" data-id="${i.id}">Annuler</button>`:
-        i.statut==='encours'?`<button class="btn" data-act="dep" data-id="${i.id}">Départ</button>`:
-        i.statut==='fait'?`<button class="btn ghost sm" data-act="mod" data-id="${i.id}">Corriger</button><button class="btn red sm" data-act="reprev" data-id="${i.id}">${i.hors?'Supprimer':'Remettre en prévu'}</button>`:''}</div></div>`;
+        absent?'':(i.statut==='prevu'||i.statut==='fait'||i.statut==='encours')?`<button class="btn ghost sm" data-act="mod" data-id="${i.id}">✏️ Modifier</button>${i.hors?`<button class="btn red sm" data-act="reprev" data-id="${i.id}">Supprimer</button>`:`<button class="btn red sm" data-act="ann" data-id="${i.id}">Annuler</button>`}`:
+        i.statut==='annule'?`<button class="btn ghost sm" data-act="retab" data-id="${i.id}">↩ Rétablir</button>`:''}</div></div>`;
   });
   html+=`<button class="btn ghost" data-act="hors">+ Intervention hors planning</button>
    <div class="info">Déplacements du jour (comptés) : <b>${fmtH(dj.filter(d=>d.compte).reduce((t,d)=>t+(d.temps||0),0))} · ${fmtKm(dj.filter(d=>d.compte).reduce((t,d)=>t+(d.km||0),0))}</b><br><span class="mut">Seuls les déplacements entre deux interventions sont comptés (maison ↔ bénéficiaire à la charge de l'aide).</span></div>
@@ -735,6 +740,7 @@ const NAV=[['accueil','🏠','Accueil'],['planning','📅','Planning'],['recap',
 function render(){
   const app=$('#app'),nav=$('#nav');
   if(!S.profil){app.innerHTML=vInscription();nav.style.display='none';return}
+  autoValider();
   nav.style.display='flex';
   nav.innerHTML=NAV.map(([k,ic,l])=>`<button class="${UI.tab===k?'on':''}" data-tab="${k}"><span>${ic}</span>${l}</button>`).join('');
   app.innerHTML={accueil:vAccueil,planning:vPlanning,recap:vRecap,reglages:vReglages}[UI.tab]();
@@ -754,7 +760,7 @@ function demo(){
     if(wd===0||wd===6||ferie(ds))continue;
     const plan=[[A,'08:00','10:00'],[B,'10:30','12:00']];if(wd%2===1)plan.push([C,'14:00','16:30']);
     S.maison[ds]={dep:odo,ret:null};const dist=[3,8,12];
-    plan.forEach(([b,s,e],k)=>{odo+=dist[k];S.inter.push({id:uid(),date:ds,benefId:b.id,prevDebut:s,prevFin:e,statut:'fait',reelDebut:s,reelFin:e,kmArrivee:odo,kmDepart:odo,commentaire:''})});
+    plan.forEach(([b,s,e],k)=>{odo+=dist[k];S.inter.push({id:uid(),date:ds,benefId:b.id,prevDebut:s,prevFin:e,statut:'fait',reelDebut:s,reelFin:e,kmArrivee:odo,kmDepart:odo,commentaire:'',auto:true})});
     odo+=9;S.maison[ds].ret=odo;odo+=(d*5)%11;}
   S.valide[pm]=pm+'-01';odo=Math.max(odo,84520);
   let n=0,cDone=0,annule=false,prolong=false,horsFait=false;const nbj=new Date(y,mo,0).getDate();
@@ -769,10 +775,10 @@ function demo(){
       n++;S.maison[ds]={dep:odo,ret:null};const dist=[3,8,12];
       items.forEach((it,k)=>{
         if(it.benefId===C.id){cDone++;if(cDone===3&&!annule){annule=true;it.statut='annule';it.commentaire='Mme Petit hospitalisée, famille a prévenu le matin';return}}
-        let dd=dist[k],pendant=0;it.statut='fait';it.reelDebut=it.prevDebut;it.reelFin=it.prevFin;
-        if(n===3&&k===0){it.reelDebut='08:20';it.reelFin='10:20';it.commentaire='Arrivée en retard (bouchon à Saint-Clair), 20 min rattrapées en fin'}
+        let dd=dist[k],pendant=0;it.statut='fait';it.reelDebut=it.prevDebut;it.reelFin=it.prevFin;it.auto=true;
+        if(n===3&&k===0){it.auto=false;it.modif=true;it.reelDebut='08:20';it.reelFin='10:20';it.commentaire='Arrivée en retard (bouchon à Saint-Clair), 20 min rattrapées en fin'}
         if(n===5&&k===1){dd=11;it.commentaire='Déviation route de Lavit (travaux)'}
-        if(it.benefId===C.id&&cDone===5&&!prolong){prolong=true;it.reelFin='17:00';pendant=4;it.commentaire='Accompagnement à la pharmacie, départ 30 min plus tard'}
+        if(it.benefId===C.id&&cDone===5&&!prolong){prolong=true;it.auto=false;it.modif=true;it.reelFin='17:00';pendant=4;it.commentaire='Accompagnement à la pharmacie, départ 30 min plus tard'}
         odo+=dd;it.kmArrivee=odo;odo+=pendant;it.kmDepart=odo;
       });
       odo+=9;S.maison[ds].ret=odo;odo+=(d*7)%13;
@@ -796,6 +802,7 @@ document.addEventListener('click',e=>{
     case'inscrire':{const n=val('i_nom').trim(),h=num('i_h');if(!n||!h){toast('Indique ton nom et tes heures de contrat.');return}S.profil={nom:n,heures:h,taux:0,domicile:false,we:val('we_r')||'tous',jours:lireJours(),report:num('i_s')||0,entree:val('i_e')||'',reportPanier:num('i_p')||0,debut:todayStr().slice(0,7)};if(!S.profil.jours.length){S.profil=null;toast('Coche au moins un jour travaillé.');return}save();render();break}
     case'demo':demo();break;
     case'arr':actArrivee(i);break;case'dep':actDepart(i);break;case'ann':actAnnuler(i);break;case'mod':actModifier(i);break;
+    case'retab':modal('Rétablir l\'intervention ?',`<p>${esc(benefNom(i.benefId))} · ${dateLong(i.date)} · ${i.prevDebut||''} – ${i.prevFin||''}</p><p class="mut">Elle repasse au planning (validée automatiquement si l'heure est passée).</p>`,()=>{Object.assign(i,{statut:'prevu',commentaire:'',reelDebut:null,reelFin:null,modif:false,auto:false})},null,'Rétablir');break;
     case'reprev':modal(i.hors?'Supprimer l\'intervention ?':'Remettre en prévu ?',`<p>${esc(benefNom(i.benefId))} · ${dateLong(i.date)}${i.reelDebut?' · '+i.reelDebut+' – '+i.reelFin:''}</p><p class="mut">${i.hors?'Cette intervention hors planning sera supprimée.':'Les heures réelles et les kilomètres saisis seront effacés. L\'intervention redevient « prévue ».'}</p>`,()=>{remettrePrevu(i)},null,i.hors?'Supprimer':'Remettre en prévu');break;
     case'fixconf':{const conf=S.inter.filter(x=>(x.statut==='fait'||x.statut==='encours')&&absenceDe(x.date));confirmerConflits(conf,null);break}
     case'hors':actHors(UI.day);break;
